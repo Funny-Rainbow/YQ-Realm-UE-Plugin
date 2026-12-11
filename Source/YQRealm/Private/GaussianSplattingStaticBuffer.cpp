@@ -122,10 +122,6 @@ void FGaussianSplattingStaticBuffer::Serialize(
     }
     else
     {
-        if (GaussianSplats.IsEmpty())
-        {
-            UE_LOG(LogYQRealm, Warning, TEXT("GaussianSplats is empty"));
-        }
         GaussianSplats.BulkSerialize(Ar);
     }
 }
@@ -147,10 +143,6 @@ void FGaussianSplattingStaticBuffer::InitRHI(FRHICommandListBase& CmdList)
     }
     if (!GaussianSplats.IsEmpty())
     {
-        if (NumElements != 0)
-        {
-            UE_LOG(LogYQRealm, Warning, TEXT("NumElements is not 0: %lld"), NumElements);
-        }
         NumElements = GaussianSplats.NumBytes() / GetStride();
     }
     if (NumElements == 0)

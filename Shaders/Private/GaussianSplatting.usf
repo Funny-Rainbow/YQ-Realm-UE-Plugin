@@ -29,8 +29,12 @@ float2x3 GetJacobian(
     if (IsPerspectiveProjection())
     {
         float Perspective = 1.0f / ViewPosition.z;
+        // Limit the footprint derivative just outside the viewport. Keep the true
+        // projected center so offscreen splats can still contribute at the edge.
+        float2 Slope = ViewPosition.xy * Perspective;
+        float2 SlopeLimit = 1.25f / max(abs(ProjectionMatrix._m00_m11), 1e-6f);
         Scale *= Perspective;
-        float2 Offset = -Perspective * (ViewPosition.xy * Scale);
+        float2 Offset = -clamp(Slope, -SlopeLimit, SlopeLimit) * Scale;
         float2x3 J =
         {
             Scale.x, 0.0f, Offset.x,
@@ -61,28 +65,38 @@ void GetGaussianSplatQuad(
     float3 ViewPosition = WorldToView(WorldPosition);
     float4 P = mul(float4(ViewPosition, 1.0f), ProjectionMatrix);
     ScreenPosition = P.xyz / P.w;
+    // Instance scale acts in model space, after rotating the splat's local axes.
+    float3x3 SplatToModel = GaussianSplat.Transform.GetRotation();
+    SplatToModel[0] *= Instance.ModelTransform.Scale.x;
+    SplatToModel[1] *= Instance.ModelTransform.Scale.y;
+    SplatToModel[2] *= Instance.ModelTransform.Scale.z;
     float2x3 M = mul(
         GetJacobian(Instance, ViewPosition),
         mul(
             GetRotationAndScale(ViewMatrix),
             mul(
                 Instance.ModelTransform.GetRotation(),
-                GaussianSplat.Transform.GetRotation()
+                SplatToModel
             )
         )
     );
-    float3 Scale = GaussianSplat.Transform.Scale * Instance.ModelTransform.Scale;
+    float3 Scale = GaussianSplat.Transform.Scale;
     M[0] *= Scale;
     M[1] *= Scale;
     float2x2 Cov2D = mul(M, transpose(M));
     float HalfTrace = 0.5f * (Cov2D[0][0] + Cov2D[1][1]);
-    float Radius = sqrt(HalfTrace * HalfTrace - determinant(Cov2D));
+    float HalfDifference = 0.5f * (Cov2D[0][0] - Cov2D[1][1]);
+    float CrossTerm = Cov2D[0][1];
+    float Radius = length(float2(HalfDifference, CrossTerm));
     float Lambda1 = clamp(HalfTrace + Radius, 0.0f, Instance.MaxLambda);
     float Lambda2 = clamp(HalfTrace - Radius, 0.0f, Instance.MaxLambda);
-    MajorAxis = float2(Cov2D[1][0], Cov2D[1][1] - Lambda2);
-    MajorAxis *= sqrt(Lambda1 / max(dot(MajorAxis, MajorAxis), 1e-8f));
-    MinorAxis = float2(Cov2D[0][0] - Lambda1, Cov2D[0][1]);
-    MinorAxis *= sqrt(Lambda2 / max(dot(MinorAxis, MinorAxis), 1e-8f));
+    // Choose the better-conditioned of the two equivalent eigenvectors.
+    float2 Axis = HalfDifference >= 0.0f
+        ? float2(Radius + HalfDifference, CrossTerm)
+        : float2(CrossTerm, Radius - HalfDifference);
+    Axis = Radius > 1e-15f ? normalize(Axis) : float2(1.0f, 0.0f);
+    MajorAxis = Axis * sqrt(Lambda1);
+    MinorAxis = float2(-Axis.y, Axis.x) * sqrt(Lambda2);
 }
 
 float3 GetQuadVertex(
@@ -109,9 +123,12 @@ float4 GetColor(
 #if 1 < MAX_SH_ORDER
     if (0 < Appearance.MaxSHDegree)
     {
-        float3 CameraWorldPosition = GetTranslation(ViewMatrix);
+        // ViewMatrix stores world-to-view; invert its rigid transform.
+        float3 CameraWorldPosition = -mul(
+            transpose(GetRotationAndScale(ViewMatrix)), GetTranslation(ViewMatrix));
         float3 ModelPosition = GaussianSplat.Transform.GetTranslation();
-        float3 Dir = normalize(Instance.WorldToModel(CameraWorldPosition) - ModelPosition);
+        float3 CameraToSplat = ModelPosition - Instance.WorldToModel(CameraWorldPosition);
+        float3 Dir = CameraToSplat * rsqrt(max(dot(CameraToSplat, CameraToSplat), 1e-16f));
         Color += GaussianSplat.SH[0] * Dir.y;
         Color += GaussianSplat.SH[1] * Dir.z;
         Color += GaussianSplat.SH[2] * Dir.x;
@@ -147,6 +164,7 @@ float4 GetColor(
     }
 #endif
     {
+        Color = max(Color, 0.0f);
         if (Instance.Flags & INSTANCE_FLAG_IS_SRGB)
         {
             Color = sRGBToLinear(Color);
@@ -298,7 +316,8 @@ void MainAS()
     DispatchMesh(GroupCount.x, GroupCount.y, GroupCount.z, Payload);
 }
 
-groupshared uint GroupQuadCount;
+static const uint VisibilityWordCount = (NUM_THREADS_PER_GROUP + 31) / 32;
+groupshared uint GroupVisibility[VisibilityWordCount];
 
 [numthreads(NUM_THREADS_PER_GROUP, 1, 1)]
 [outputtopology("triangle")]
@@ -354,31 +373,40 @@ void MainMS(
             }
         }
     }
-    if (GroupThreadIndex == 0)
+    if (GroupThreadIndex < VisibilityWordCount)
     {
-        GroupQuadCount = 0;
+        GroupVisibility[GroupThreadIndex] = 0;
     }
     GroupMemoryBarrierWithGroupSync();
-    uint WaveQuadCount = WaveActiveCountBits(bIsVisible);
-    uint WaveQuadBase;
-    if (WaveIsFirstLane())
+    const uint Word = GroupThreadIndex >> 5;
+    const uint Bit = 1u << (GroupThreadIndex & 31);
+    if (bIsVisible)
     {
-        InterlockedAdd(GroupQuadCount, WaveQuadCount, WaveQuadBase);
+        InterlockedOr(GroupVisibility[Word], Bit);
     }
-    WaveQuadBase = WaveReadLaneFirst(WaveQuadBase);
     GroupMemoryBarrierWithGroupSync();
+    // Front-to-back blending requires primitive order to match the sorted list.
+    // Wave completion order may differ from the source index order.
+    uint GroupQuadCount = 0;
+    uint QuadIndex = 0;
+    [unroll]
+    for (uint I = 0; I < VisibilityWordCount; ++I)
+    {
+        uint Visible = GroupVisibility[I];
+        GroupQuadCount += countbits(Visible);
+        QuadIndex += countbits(Visible & (I < Word ? ~0u : I == Word ? Bit - 1u : 0u));
+    }
     SetMeshOutputCounts(GroupQuadCount * VERTEX_COUNT_PER_QUAD, GroupQuadCount * TRIANGLE_COUNT_PER_QUAD);
     [branch]
     if (bIsVisible)
     {
-        uint WaveQuadIndex = WaveQuadBase + WavePrefixCountBits(true);
-        uint QuadVertexBase = VERTEX_COUNT_PER_QUAD * WaveQuadIndex;
+        uint QuadVertexBase = VERTEX_COUNT_PER_QUAD * QuadIndex;
         [unroll]
         for (uint QuadVertexIndex = 0; QuadVertexIndex < VERTEX_COUNT_PER_QUAD; ++QuadVertexIndex)
         {
             Vertices[QuadVertexBase + QuadVertexIndex].Position = float4(QuadVertices[QuadVertexIndex], 1.0f);
         }
-        uint QuadIndexBase = TRIANGLE_COUNT_PER_QUAD * WaveQuadIndex;
+        uint QuadIndexBase = TRIANGLE_COUNT_PER_QUAD * QuadIndex;
         [unroll]
         for (uint TriangleIndex = 0; TriangleIndex < TRIANGLE_COUNT_PER_QUAD; ++TriangleIndex)
         {
@@ -409,7 +437,7 @@ float4 ColorPS(
         discard;
 #endif
     }
-    float A = Input.Color.a * exp(-16.0f * R);
+    float A = saturate(Input.Color.a * exp(-16.0f * R));
     return float4(Input.Color.rgb * A, A);
 }
 
@@ -425,7 +453,7 @@ float4 DepthPS(
 {
     float2 BarycentricsOffset = Barycentrics.yz - 0.5f;
     float R = dot(BarycentricsOffset, BarycentricsOffset);
-    float A = Input.Color.a * exp(-16.0f * R);
+    float A = saturate(Input.Color.a * exp(-16.0f * R));
 #if ENABLE_ALPHA_DEPTH_CLIP
     if (A < AlphaDepthClip)
     {

@@ -13,6 +13,8 @@ class YQREALMEDITOR_API UGaussianSplattingAssetFactory final : public UFactory
 {
     GENERATED_UCLASS_BODY()
 
+    bool FactoryCanImport(const FString& Filename) override;
+
     UObject* FactoryCreateFile(
         UClass* InClass,
         UObject* InParent,

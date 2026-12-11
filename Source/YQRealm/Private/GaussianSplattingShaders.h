@@ -8,6 +8,7 @@
 #include "GaussianSplattingTransform.h"
 #include "GlobalShader.h"
 #include "Matrix3x4.h"
+#include "SceneView.h"
 #include "ScreenPass.h"
 #include "ShaderCore.h"
 #include "ShaderParameterMacros.h"
@@ -315,6 +316,7 @@ public:
     BEGIN_SHADER_PARAMETER_STRUCT(FParameters, /*YQREALM_API*/)
     SHADER_PARAMETER(FScreenTransform, InputScreenTransform)
     SHADER_PARAMETER_RDG_TEXTURE(Texture2D, InputColor)
+    SHADER_PARAMETER_STRUCT_REF(FViewUniformShaderParameters, View)
     SHADER_PARAMETER_RDG_TEXTURE(Texture2D<float>, InputDepth)
     SHADER_PARAMETER_SAMPLER(SamplerState, Sampler)
     RENDER_TARGET_BINDING_SLOTS()

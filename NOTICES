@@ -12,5 +12,18 @@ YQ Realm UE Plugin
 -------------------------------------------------------------------------------
 
 This plugin is based on YaGS by YANDEX LLC. YQ Realm changes cover branding,
-Unreal Engine 5.9 compatibility, the PLY importer and feature removal.
-The libwebp dependency and SOG reader from the upstream release are not included.
+Unreal Engine 5.9 compatibility, rendering corrections, format import and feature removal.
+
+SPZ uses the format specification and dequantization reference from Niantic
+Spatial's spz (https://github.com/nianticlabs/spz/tree/467602e).
+See ThirdParty/LICENSE-SPZ (MIT).
+
+SOG uses the format layout and dequantization reference from PlayCanvas
+splat-transform (https://github.com/playcanvas/splat-transform/tree/6a750f9).
+See ThirdParty/LICENSE-PlayCanvas (MIT).
+
+SPLAT implements the record format published by Antimatter15
+(https://github.com/antimatter15/splat).
+
+The editor-only libwebp decoder is from libwebp 1.6.0.
+See ThirdParty/libwebp/COPYING and ThirdParty/libwebp/PATENTS.

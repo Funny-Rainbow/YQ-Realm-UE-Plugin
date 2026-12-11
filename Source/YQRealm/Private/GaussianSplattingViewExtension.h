@@ -81,7 +81,7 @@ private:
 
     void AddSceneBlendPass(
         FRDGBuilder& GraphBuilder,
-        ERHIFeatureLevel::Type FeatureLevel,
+        const FSceneView& View,
         const FScreenPassTexture& ColorTexture,
         FRDGTextureRef DepthTexture,
         const FScreenPassRenderTarget& SceneColorRenderTarget,

@@ -665,7 +665,7 @@ void FGaussianSplattingViewExtension::AddDrawPass(
 
 void FGaussianSplattingViewExtension::AddSceneBlendPass(
     FRDGBuilder& GraphBuilder,
-    ERHIFeatureLevel::Type FeatureLevel,
+    const FSceneView& View,
     const FScreenPassTexture& InputColor,
     FRDGTextureRef DepthTexture,
     const FScreenPassRenderTarget& SceneColorRenderTarget,
@@ -673,7 +673,7 @@ void FGaussianSplattingViewExtension::AddSceneBlendPass(
 )
 {
     RDG_EVENT_SCOPE_STAT(GraphBuilder, YQRealm_SceneBlendPass, UE_MODULE_NAME ".SceneBlendPass");
-    FGlobalShaderMap* ShaderMap = GetGlobalShaderMap(FeatureLevel);
+    FGlobalShaderMap* ShaderMap = GetGlobalShaderMap(View.GetFeatureLevel());
     using FPixelShader = FGaussianSplattingSceneBlendPS;
     const bool bDepthWrite = (DepthTexture != nullptr);
     FPixelShader::FPermutationDomain PermutationVector;
@@ -683,6 +683,7 @@ void FGaussianSplattingViewExtension::AddSceneBlendPass(
     auto* PassParameters = GraphBuilder.AllocParameters<FPixelShader::FParameters>();
     PassParameters->InputScreenTransform = SvPositionToViewportUV(ViewRect);
     PassParameters->InputColor = InputColor.Texture;
+    PassParameters->View = View.ViewUniformBuffer;
     if (bDepthWrite)
     {
         PassParameters->InputDepth = DepthTexture;
@@ -709,7 +710,7 @@ void FGaussianSplattingViewExtension::AddSceneBlendPass(
     auto BlendState = TStaticBlendState<
         /*RT0ColorWriteMask*/ CW_RGB,
         /*RT0ColorBlendOp*/ BO_Add,
-        /*RT0ColorSrcBlend*/ BF_SourceAlpha,
+        /*RT0ColorSrcBlend*/ BF_One,  // The splat color pass already premultiplies alpha.
         /*RT0ColorDestBlend*/ BF_InverseSourceAlpha>::GetRHI();
     auto DepthStencilState = GetSceneBlendPassDepthStencilState(bDepthWrite);
     FPixelShaderUtils::AddFullscreenPass(
@@ -897,7 +898,7 @@ void FGaussianSplattingViewExtension::PrePostProcessPass_RenderThread(
             ERenderTargetLoadAction::ELoad,
         };
         AddSceneBlendPass(
-            GraphBuilder, FeatureLevel, ColorTexture, DepthTexture, SceneColorRenderTarget, SceneDepthTexture
+            GraphBuilder, View, ColorTexture, DepthTexture, SceneColorRenderTarget, SceneDepthTexture
         );
     }
 }

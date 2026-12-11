@@ -1,9 +1,9 @@
 {
     "FileVersion": 3,
-    "Version": 1,
-    "VersionName": "0.1.0",
+    "Version": 2,
+    "VersionName": "0.2.0",
     "FriendlyName": "YQ Realm",
-    "Description": "Import and display existing 3D Gaussian Splat PLY files.",
+    "Description": "Import and display existing Gaussian splats from PLY, SPLAT, SPZ, and SOG.",
     "Category": "Rendering",
     "CreatedBy": "Yuanqee",
     "CanContainContent": false,
