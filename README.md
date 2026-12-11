@@ -17,4 +17,6 @@
 
 SDR 下默认启用 **Preserve source colors in SDR**，保留模型本身的亮度和颜色，并与已经过 UE 调色的场景合成。模型仍会被场景里的不透明物体遮挡。需要让模型跟随场景曝光和调色时，可在项目设置的 **YQRealm Settings** 关闭此项，或运行 `r.YQRealm.PreserveSplatColors 0`。HDR 或启用高斯深度写入时使用场景颜色路径。产品展示建议将屏幕百分比设为 100%，以免内部渲染分辨率降低时损失细节。
 
+渲染器会对亚像素高斯做抗锯齿：扩大采样范围时按面积降低不透明度，避免拉远相机后，小点变成过亮的斑点。
+
 基于 [YaGS](https://github.com/yandex/yags/tree/31838d17534e3a787febf0a09c6f466be210bb48)，源代码使用 [Apache 2.0](LICENSE)。上游作者和声明见 [AUTHORS](AUTHORS) 和 [NOTICES](NOTICES)。Apache 2.0 许可证不授予元企 Logo 的商标使用权。

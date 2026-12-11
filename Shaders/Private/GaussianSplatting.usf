@@ -66,7 +66,8 @@ void GetGaussianSplatQuad(
     in float3 WorldPosition,
     out float3 ScreenPosition,
     out float2 MajorAxis,
-    out float2 MinorAxis
+    out float2 MinorAxis,
+    out float OpacityScale
 )
 {
     float3 ViewPosition = WorldToView(WorldPosition);
@@ -91,11 +92,18 @@ void GetGaussianSplatQuad(
     M[0] *= Scale;
     M[1] *= Scale;
     float2x2 Cov2D = mul(M, transpose(M));
-    // Classic 3DGS uses a 0.3 pixel^2 low-pass filter for subpixel splats.
+    // Widen subpixel splats for sampling without increasing their total opacity.
     // Convert pixels to NDC and apply the same squared quad scale as the inputs.
     float2 Filter = (0.3f * 4.0f * 32.0f) * InverseViewportSize * InverseViewportSize;
+    OpacityScale = 0.0f;
     if (Instance.Scale != 0.0f)
     {
+        // det(M * M^T) = |M[0] x M[1]|^2. The cross product avoids a
+        // subtraction of nearly equal covariance products for thin splats.
+        float3 RowCross = cross(M[0], M[1]);
+        float OriginalDet = dot(RowCross, RowCross);
+        float FilteredDet = OriginalDet + Cov2D[0][0] * Filter.y + Cov2D[1][1] * Filter.x + Filter.x * Filter.y;
+        OpacityScale = sqrt(saturate(OriginalDet / FilteredDet));
         Cov2D[0][0] += Filter.x;
         Cov2D[1][1] += Filter.y;
     }
@@ -246,22 +254,21 @@ void MainVS(
     float3 ScreenPosition;
     float2 MajorAxis;
     float2 MinorAxis;
+    float OpacityScale;
     GetGaussianSplatQuad(
         Instance,
         GaussianSplat,
         WorldPosition,
         ScreenPosition,
         MajorAxis,
-        MinorAxis
+        MinorAxis,
+        OpacityScale
     );
     Output.Position = float4(GetQuadVertex(ScreenPosition, MajorAxis, MinorAxis, QuadVertexIndex), 1.0f);
     if ((QuadVertexIndex == 0) || (QuadVertexIndex == VERTEX_COUNT_PER_QUAD - 1))  // provoking vertices
     {
-        Output.Color = GetColor(
-                Instance,
-                GaussianSplat,
-                WorldPosition
-            );
+        Output.Color = GetColor(Instance, GaussianSplat, WorldPosition);
+        Output.Color.a *= OpacityScale;
     }
 }
 
@@ -269,7 +276,8 @@ bool GetGaussianSplatQuadVertices(
     in FGaussianSplattingInstance Instance,
     in FGaussianSplat GaussianSplat,
     in float3 WorldPosition,
-    out float3 QuadVertices[VERTEX_COUNT_PER_QUAD]
+    out float3 QuadVertices[VERTEX_COUNT_PER_QUAD],
+    out float OpacityScale
 )
 {
     float3 ScreenPosition;
@@ -281,7 +289,8 @@ bool GetGaussianSplatQuadVertices(
         WorldPosition,
         ScreenPosition,
         MajorAxis,
-        MinorAxis
+        MinorAxis,
+        OpacityScale
     );
     bool bIsVisible = false;
     const float2 ScreenCorner = float2(1.0f, 1.0f);
@@ -385,19 +394,18 @@ void MainMS(
         bIsVisible = Instance.IsShown(WorldPosition);
         if (bIsVisible)
         {
+            float OpacityScale;
             bIsVisible = GetGaussianSplatQuadVertices(
                 Instance,
                 GaussianSplat,
                 WorldPosition,
-                QuadVertices
+                QuadVertices,
+                OpacityScale
             );
             if (bIsVisible)
             {
-                Color = GetColor(
-                    Instance,
-                    GaussianSplat,
-                    WorldPosition
-                );
+                Color = GetColor(Instance, GaussianSplat, WorldPosition);
+                Color.a *= OpacityScale;
             }
         }
     }
