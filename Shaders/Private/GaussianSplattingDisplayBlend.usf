@@ -1,0 +1,21 @@
+#include "/Engine/Private/Common.ush"
+#include "/Engine/Private/ScreenPass.ush"
+#include "/Engine/Private/GammaCorrectionCommon.ush"
+
+FScreenTransform SceneUV;
+FScreenTransform SplatUV;
+uint SceneSRGB;
+uint TargetSRGB;
+Texture2D SceneColor;
+Texture2D SplatColor;
+SamplerState ScreenSampler;
+
+float4 MainPS(float4 Position : SV_Position) : SV_Target0
+{
+    float4 Base = SceneColor.SampleLevel(ScreenSampler, ApplyScreenTransform(Position.xy, SceneUV), 0);
+    float4 Splat = SplatColor.SampleLevel(ScreenSampler, ApplyScreenTransform(Position.xy, SplatUV), 0);
+    // On sRGB targets the sampler and render-target hardware transform RGB automatically.
+    float3 Background = SceneSRGB != 0 ? LinearToSrgb(Base.rgb) : Base.rgb;
+    float3 DisplayColor = Splat.rgb + Background * (1.0f - Splat.a);
+    return float4(TargetSRGB != 0 ? sRGBToLinear(saturate(DisplayColor)) : DisplayColor, Base.a);
+}

@@ -9,6 +9,13 @@
 namespace
 {
 
+TAutoConsoleVariable<int32> CVarPreserveSplatColors{
+    TEXT("r.YQRealm.PreserveSplatColors"),
+    1,
+    TEXT("Preserve source colors by compositing splats after tonemapping in SDR (0/1)."),
+    ECVF_RenderThreadSafe
+};
+
 TAutoConsoleVariable<int32> CVarPreferMeshShader{
     TEXT("r.YQRealm.PreferMeshShader"),
     1,
@@ -62,6 +69,7 @@ void UGaussianSplattingSettings::PostEditChangeProperty(
 
 void UGaussianSplattingSettings::SyncCVars() const
 {
+    CVarPreserveSplatColors->Set(bPreserveSplatColors ? 1 : 0, ECVF_SetByProjectSetting);
     CVarPreferMeshShader->Set(bPreferMeshShader ? 1 : 0, ECVF_SetByProjectSetting);
     CVarShowDebugQuadBorder->Set(bShowDebugQuadBorder ? 1 : 0, ECVF_SetByProjectSetting);
     CVarSortBatchSizeLog2->Set(
@@ -74,6 +82,11 @@ void UGaussianSplattingSettings::SyncCVars() const
     );
     CVarDepthWrite->Set(bDepthWrite ? 1 : 0, ECVF_SetByProjectSetting);
     CVarAlphaDepthClip->Set(AlphaDepthClip, ECVF_SetByProjectSetting);
+}
+
+bool UGaussianSplattingSettings::GetPreserveSplatColors()
+{
+    return CVarPreserveSplatColors.GetValueOnAnyThread() != 0;
 }
 
 bool UGaussianSplattingSettings::GetPreferMeshShader()

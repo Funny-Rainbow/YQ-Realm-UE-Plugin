@@ -29,7 +29,9 @@ private:
     // Used on render thread and game thread non-concurrently
     TArray<TArray<FGaussianSplattingSceneProxyData>> ViewSceneProxyData;
 
-    static FScreenPassTexture GetColorTexture(FRDGBuilder& GraphBuilder, const FIntPoint& Extent);
+    static FScreenPassTexture GetColorTexture(
+        FRDGBuilder& GraphBuilder, const FIntPoint& Extent, const FIntRect& ViewRect
+    );
 
     static FRDGTextureRef GetDepthTexture(
         FRDGBuilder& GraphBuilder,
@@ -69,6 +71,7 @@ private:
         FRDGBuilder& GraphBuilder,
         ERHIFeatureLevel::Type FeatureLevel,
         bool IsFirstSceneProxyGroup,
+        bool bDisplaySpaceColor,
         FRDGTextureRef SceneDepthTexture,
         const FScreenPassTexture& ColorTexture,
         FRDGTextureRef DepthTexture,
@@ -96,4 +99,11 @@ private:
     void PrePostProcessPass_RenderThread(
         FRDGBuilder& GraphBuilder, const FSceneView& View, const FPostProcessingInputs& Inputs
     ) override;
+    void SubscribeToPostProcessingPass(
+        EPostProcessingPass Pass, const FSceneView& View, FPostProcessingPassDelegateArray& Callbacks,
+        bool bIsPassEnabled
+    ) override;
+    FScreenPassTexture CompositeDisplayColor(
+        FRDGBuilder& GraphBuilder, const FSceneView& View, const FPostProcessMaterialInputs& Inputs
+    );
 };

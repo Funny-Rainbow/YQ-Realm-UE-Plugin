@@ -13,7 +13,14 @@ struct VSOutput
 };
 
 float4x4 ProjectionMatrix;
+float2 InverseViewportSize;
+uint DisplaySpaceColor;
 uint Count;
+// Imported scale is 4*sqrt(2) standard deviations across the original quad.
+// Expand to a radius of 3.33 standard deviations without changing falloff.
+static const float KernelRadius = 3.33f;
+static const float QuadScale = KernelRadius / (2.0f * 1.41421356237f);
+static const float MinContribution = 1.0f / 255.0f;
 
 bool IsPerspectiveProjection()
 {
@@ -84,6 +91,14 @@ void GetGaussianSplatQuad(
     M[0] *= Scale;
     M[1] *= Scale;
     float2x2 Cov2D = mul(M, transpose(M));
+    // Classic 3DGS uses a 0.3 pixel^2 low-pass filter for subpixel splats.
+    // Convert pixels to NDC and apply the same squared quad scale as the inputs.
+    float2 Filter = (0.3f * 4.0f * 32.0f) * InverseViewportSize * InverseViewportSize;
+    if (Instance.Scale != 0.0f)
+    {
+        Cov2D[0][0] += Filter.x;
+        Cov2D[1][1] += Filter.y;
+    }
     float HalfTrace = 0.5f * (Cov2D[0][0] + Cov2D[1][1]);
     float HalfDifference = 0.5f * (Cov2D[0][0] - Cov2D[1][1]);
     float CrossTerm = Cov2D[0][1];
@@ -95,8 +110,8 @@ void GetGaussianSplatQuad(
         ? float2(Radius + HalfDifference, CrossTerm)
         : float2(CrossTerm, Radius - HalfDifference);
     Axis = Radius > 1e-15f ? normalize(Axis) : float2(1.0f, 0.0f);
-    MajorAxis = Axis * sqrt(Lambda1);
-    MinorAxis = float2(-Axis.y, Axis.x) * sqrt(Lambda2);
+    MajorAxis = Axis * (QuadScale * sqrt(Lambda1));
+    MinorAxis = float2(-Axis.y, Axis.x) * (QuadScale * sqrt(Lambda2));
 }
 
 float3 GetQuadVertex(
@@ -165,18 +180,31 @@ float4 GetColor(
 #endif
     {
         Color = max(Color, 0.0f);
-        if (Instance.Flags & INSTANCE_FLAG_IS_SRGB)
+        const bool IsSRGB = (Instance.Flags & INSTANCE_FLAG_IS_SRGB) != 0;
+        const bool HasHSV = any(Appearance.HSV != 0.0f);
+        const bool HasEdits = HasHSV || any(Appearance.Tint != 1.0f) || Appearance.Gamma != 1.0f;
+        // Preserve the training RGB values for SDR display. Appearance edits are
+        // still evaluated in linear light, just as in the scene color path.
+        if (DisplaySpaceColor != 0 && IsSRGB && !HasEdits)
+        {
+            return float4(Color, GaussianSplat.Albedo.a);
+        }
+        if (IsSRGB)
         {
             Color = sRGBToLinear(Color);
         }
-        if (any(Appearance.HSV != float3(0.0f, 0.0f, 0.0f)))
+        if (HasHSV)
         {
             Color = HSV_2_LinearRGB(LinearRGB_2_HSV(Color) + Appearance.HSV);
         }
         Color *= Appearance.Tint;
         if (Appearance.Gamma != 1.0f)
         {
-            Color = pow(Color, Appearance.Gamma);
+            Color = pow(max(Color, 0.0f), Appearance.Gamma);
+        }
+        if (DisplaySpaceColor != 0)
+        {
+            Color = LinearToSrgb(max(Color, 0.0f));
         }
     }
 #endif
@@ -437,7 +465,11 @@ float4 ColorPS(
         discard;
 #endif
     }
-    float A = saturate(Input.Color.a * exp(-16.0f * R));
+    float A = min(0.999f, Input.Color.a * exp(-2.0f * KernelRadius * KernelRadius * R));
+    if (A < MinContribution)
+    {
+        discard;
+    }
     return float4(Input.Color.rgb * A, A);
 }
 
@@ -453,7 +485,11 @@ float4 DepthPS(
 {
     float2 BarycentricsOffset = Barycentrics.yz - 0.5f;
     float R = dot(BarycentricsOffset, BarycentricsOffset);
-    float A = saturate(Input.Color.a * exp(-16.0f * R));
+    float A = min(0.999f, Input.Color.a * exp(-2.0f * KernelRadius * KernelRadius * R));
+    if (R > 0.25f || A < MinContribution)
+    {
+        discard;
+    }
 #if ENABLE_ALPHA_DEPTH_CLIP
     if (A < AlphaDepthClip)
     {

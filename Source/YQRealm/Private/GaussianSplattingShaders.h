@@ -171,6 +171,8 @@ BEGIN_SHADER_PARAMETER_STRUCT(FGaussianSplattingVSParameters, /*YQREALM_API*/)
 SHADER_PARAMETER_STRUCT_INCLUDE(FGaussianSplattingSceneParameters, SceneParameters)
 SHADER_PARAMETER(FMatrix3x4, ViewMatrix)
 SHADER_PARAMETER(FMatrix44f, ProjectionMatrix)
+SHADER_PARAMETER(FVector2f, InverseViewportSize)
+SHADER_PARAMETER(uint32, DisplaySpaceColor)
 SHADER_PARAMETER(uint32, Count)
 SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint>, ElementIndices)
 END_SHADER_PARAMETER_STRUCT()
@@ -338,6 +340,25 @@ public:
     static EShaderPermutationPrecacheRequest ShouldPrecachePermutation(
         const FGlobalShaderPermutationParameters& Parameters
     );
+};
+
+class FGaussianSplattingDisplayBlendPS final : public FGlobalShader
+{
+    DECLARE_GLOBAL_SHADER(FGaussianSplattingDisplayBlendPS);
+    SHADER_USE_PARAMETER_STRUCT(FGaussianSplattingDisplayBlendPS, FGlobalShader);
+
+    BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
+    SHADER_PARAMETER(FScreenTransform, SceneUV)
+    SHADER_PARAMETER(FScreenTransform, SplatUV)
+    SHADER_PARAMETER(uint32, SceneSRGB)
+    SHADER_PARAMETER(uint32, TargetSRGB)
+    SHADER_PARAMETER_RDG_TEXTURE(Texture2D, SceneColor)
+    SHADER_PARAMETER_RDG_TEXTURE(Texture2D, SplatColor)
+    SHADER_PARAMETER_SAMPLER(SamplerState, ScreenSampler)
+    RENDER_TARGET_BINDING_SLOTS()
+    END_SHADER_PARAMETER_STRUCT()
+
+    static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters);
 };
 
 BEGIN_SHADER_PARAMETER_STRUCT(FColorPassParameters, /*YQREALM_API*/)

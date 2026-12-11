@@ -25,14 +25,23 @@
 #include "Misc/Optional.h"
 #include "PixelShaderUtils.h"
 #include "PostProcess/PostProcessInputs.h"
+#include "PostProcess/PostProcessMaterialInputs.h"
+#include "RenderGraphBlackboard.h"
 #include "RenderGraphBuilder.h"
 #include "RenderGraphEvent.h"
 #include "RenderGraphUtils.h"
 #include "Rendering/CustomRenderPass.h"
 #include "RenderingThread.h"
 #include "SystemTextures.h"
+#include "UnrealClient.h"
 
 #include <type_traits>
+
+struct FYQRealmDisplaySplatTextures
+{
+    TMap<const FSceneView*, FScreenPassTexture> ByView;
+};
+RDG_REGISTER_BLACKBOARD_STRUCT(FYQRealmDisplaySplatTextures);
 
 namespace
 {
@@ -48,6 +57,15 @@ constexpr uint8 StencilRef = 0;  // Vis SceneDepthZ A*255
 
 DECLARE_GPU_DRAWCALL_STAT_NAMED(YQRealm_DrawPass, TEXT(UE_MODULE_NAME ".DrawPass"));
 DECLARE_GPU_DRAWCALL_STAT_NAMED(YQRealm_SceneBlendPass, TEXT(UE_MODULE_NAME ".SceneBlendPass"));
+
+bool UseDisplaySpace(const FSceneView& View)
+{
+    const FSceneViewFamily* Family = View.Family;
+    return UGaussianSplattingSettings::GetPreserveSplatColors() && !UGaussianSplattingSettings::GetDepthWrite() &&
+        Family && Family->RenderTarget && !Family->RenderTarget->GetSceneHDREnabled() &&
+        Family->EngineShowFlags.PostProcessing && !Family->EngineShowFlags.VisualizeBuffer &&
+        (!View.bIsSceneCapture || Family->SceneCaptureSource == SCS_FinalColorLDR);
+}
 
 bool IsFeatureSupported(ERHIFeatureSupport FeatureSupport)
 {
@@ -104,7 +122,7 @@ void FGaussianSplattingViewExtension::RemoveComponent(
 }
 
 FScreenPassTexture FGaussianSplattingViewExtension::GetColorTexture(
-    FRDGBuilder& GraphBuilder, const FIntPoint& Extent
+    FRDGBuilder& GraphBuilder, const FIntPoint& Extent, const FIntRect& ViewRect
 )
 {
     auto TextureDesc = FRDGTextureDesc::Create2D(
@@ -116,7 +134,7 @@ FScreenPassTexture FGaussianSplattingViewExtension::GetColorTexture(
     FRDGTextureRef GaussianSplatsTexture = GraphBuilder.CreateTexture(TextureDesc, TEXT(UE_MODULE_NAME ".Color"));
     return {
         GaussianSplatsTexture,
-        GetRectFromExtent(Extent),
+        ViewRect,
     };
 }
 
@@ -458,7 +476,8 @@ static void AddDrawPassPS(
     uint32 TotalNumElements,
     const FMatrix& ViewMatrix,
     const FMatrix& ProjectionMatrix,
-    bool AreRenderTargetsInitialized
+    bool AreRenderTargetsInitialized,
+    bool bDisplaySpaceColor
 )
 {
     constexpr bool bIsColorPass = std::is_same_v<FPixelShader, FGaussianSplattingColorPS>;
@@ -469,14 +488,16 @@ static void AddDrawPassPS(
     typename FPixelShader::FPermutationDomain PermutationVector;
     if constexpr (bIsColorPass)
     {
+        const bool bMarkStencil = DepthTexture != nullptr;
         const auto RenderTargetLoadAction =
             AreRenderTargetsInitialized ? ERenderTargetLoadAction::ELoad : ERenderTargetLoadAction::EClear;
         PassParameters->PS.RenderTargets.DepthStencil =
             FDepthStencilBinding{/*Texture*/ SceneDepthTexture,
                                  /*DepthLoadAction*/ ERenderTargetLoadAction::ELoad,
-                                 /*StencilLoadAction*/ RenderTargetLoadAction,
-                                 /*DepthStencilAccess*/
-                                 FExclusiveDepthStencil::DepthRead_StencilWrite};
+                                 /*StencilLoadAction*/
+                                 bMarkStencil ? RenderTargetLoadAction : ERenderTargetLoadAction::ELoad,
+                                 /*DepthStencilAccess*/ bMarkStencil ? FExclusiveDepthStencil::DepthRead_StencilWrite :
+                                     FExclusiveDepthStencil::DepthRead_StencilRead};
         PassParameters->PS.RenderTargets[0] = FRenderTargetBinding{
             ColorTexture.Texture,
             RenderTargetLoadAction,
@@ -491,14 +512,15 @@ static void AddDrawPassPS(
             /*RT0AlphaBlendOp*/ BO_Add,
             /*RT0AlphaSrcBlend*/ BF_InverseDestAlpha,
             /*RT0AlphaDestBlend*/ BF_One>::GetRHI();
-        GraphicsPSOInit.DepthStencilState = TStaticDepthStencilState<
+        GraphicsPSOInit.DepthStencilState = bMarkStencil ? TStaticDepthStencilState<
             /*bEnableDepthWrite*/ false,
             /*DepthTest*/ CF_DepthNearOrEqual,
             /*bEnableFrontFaceStencil*/ true,
             /*FrontFaceStencilTest*/ CF_Always,
             /*FrontFaceStencilFailStencilOp*/ SO_Keep,
             /*FrontFaceDepthFailStencilOp*/ SO_Keep,
-            /*FrontFacePassStencilOp*/ SO_Replace>::GetRHI();
+            /*FrontFacePassStencilOp*/ SO_Replace>::GetRHI() :
+            TStaticDepthStencilState<false, CF_DepthNearOrEqual>::GetRHI();
     }
     else if constexpr (bIsDepthPass)
     {
@@ -540,6 +562,9 @@ static void AddDrawPassPS(
         VS.SceneParameters = SceneParameters;
         VS.ViewMatrix.SetMatrixTranspose(ViewMatrix);
         VS.ProjectionMatrix = FMatrix44f{ProjectionMatrix};
+        const FIntPoint Size = ColorTexture.ViewRect.Size();
+        VS.InverseViewportSize = FVector2f(1.0f / Size.X, 1.0f / Size.Y);
+        VS.DisplaySpaceColor = bDisplaySpaceColor ? 1 : 0;
         VS.Count = TotalNumElements;
         VS.ElementIndices = IndicesSRV;
     }
@@ -581,6 +606,7 @@ void FGaussianSplattingViewExtension::AddDrawPass(
     FRDGBuilder& GraphBuilder,
     ERHIFeatureLevel::Type FeatureLevel,
     bool AreRenderTargetsInitialized,
+    bool bDisplaySpaceColor,
     FRDGTextureRef SceneDepthTexture,
     const FScreenPassTexture& ColorTexture,
     FRDGTextureRef DepthTexture,
@@ -639,7 +665,8 @@ void FGaussianSplattingViewExtension::AddDrawPass(
         TotalNumElements,
         ViewMatrix,
         ProjectionMatrix,
-        AreRenderTargetsInitialized
+        AreRenderTargetsInitialized,
+        bDisplaySpaceColor
     );
     const bool bEnableDepthWrite = (DepthTexture != nullptr);
     if (bEnableDepthWrite)
@@ -658,7 +685,8 @@ void FGaussianSplattingViewExtension::AddDrawPass(
             TotalNumElements,
             ViewMatrix,
             ProjectionMatrix,
-            AreRenderTargetsInitialized
+            AreRenderTargetsInitialized,
+            false
         );
     }
 }
@@ -843,9 +871,18 @@ void FGaussianSplattingViewExtension::PrePostProcessPass_RenderThread(
         return;
     }
     ERHIFeatureLevel::Type FeatureLevel = View.GetFeatureLevel();
+    const bool bDisplaySpaceColor = UseDisplaySpace(View);
     bool AreRenderTargetsInitialized = false;
-    FIntRect ViewRect = UE::FXRenderingUtils::GetRawViewRectUnsafe(View);
-    FScreenPassTexture ColorTexture = GetColorTexture(GraphBuilder, ViewRect.Size());
+    const FIntRect ViewRect = UE::FXRenderingUtils::GetRawViewRectUnsafe(View);
+    if (ViewRect.IsEmpty())
+    {
+        return;
+    }
+    // The display pass samples a viewport subrect. Render against the same
+    // coordinates as the depth attachment, including offset or split views.
+    const FScreenPassTexture ColorTexture = bDisplaySpaceColor
+        ? GetColorTexture(GraphBuilder, SceneDepthTexture->Desc.Extent, ViewRect)
+        : GetColorTexture(GraphBuilder, ViewRect.Size(), GetRectFromExtent(ViewRect.Size()));
     FRDGTextureRef DepthTexture = GetDepthTexture(GraphBuilder, FeatureLevel, SceneDepthTexture, ViewRect);
     {
         const int32 ViewIndex = View.Family->Views.IndexOfByKey(&View);
@@ -874,6 +911,7 @@ void FGaussianSplattingViewExtension::PrePostProcessPass_RenderThread(
                 GraphBuilder,
                 FeatureLevel,
                 AreRenderTargetsInitialized,
+                bDisplaySpaceColor,
                 SceneDepthTexture,
                 ColorTexture,
                 DepthTexture,
@@ -889,6 +927,11 @@ void FGaussianSplattingViewExtension::PrePostProcessPass_RenderThread(
     }
     if (AreRenderTargetsInitialized)
     {
+        if (bDisplaySpaceColor)
+        {
+            GraphBuilder.Blackboard.GetOrCreate<FYQRealmDisplaySplatTextures>().ByView.Add(&View, ColorTexture);
+            return;
+        }
         FScreenPassTexture SceneColor{
             (*Inputs.SceneTextures)->SceneColorTexture,
             ViewRect,
@@ -901,4 +944,67 @@ void FGaussianSplattingViewExtension::PrePostProcessPass_RenderThread(
             GraphBuilder, View, ColorTexture, DepthTexture, SceneColorRenderTarget, SceneDepthTexture
         );
     }
+}
+
+void FGaussianSplattingViewExtension::SubscribeToPostProcessingPass(
+    EPostProcessingPass Pass, const FSceneView& View, FPostProcessingPassDelegateArray& Callbacks, bool bIsPassEnabled
+)
+{
+    if (Pass == EPostProcessingPass::Tonemap && UseDisplaySpace(View))
+    {
+        Callbacks.Add(FPostProcessingPassDelegate::CreateRaw(this, &FGaussianSplattingViewExtension::CompositeDisplayColor));
+    }
+}
+
+FScreenPassTexture FGaussianSplattingViewExtension::CompositeDisplayColor(
+    FRDGBuilder& GraphBuilder, const FSceneView& View, const FPostProcessMaterialInputs& Inputs
+)
+{
+    const FYQRealmDisplaySplatTextures* Textures = GraphBuilder.Blackboard.Get<FYQRealmDisplaySplatTextures>();
+    const FScreenPassTexture* Splats = Textures ? Textures->ByView.Find(&View) : nullptr;
+    if (!Splats)
+    {
+        return Inputs.ReturnUntouchedSceneColorForPostProcessing(GraphBuilder);
+    }
+    const FScreenPassTexture Scene = FScreenPassTexture::CopyFromSlice(
+        GraphBuilder, Inputs.GetInput(EPostProcessMaterialInput::SceneColor));
+    FScreenPassRenderTarget Output = Inputs.OverrideOutput;
+    const bool bNeedsCopy = Output.IsValid() && Output.Texture == Scene.Texture;
+    if (!Output.IsValid() || bNeedsCopy)
+    {
+        Output = FScreenPassRenderTarget::CreateFromInput(
+            GraphBuilder, Scene, ERenderTargetLoadAction::ENoAction, TEXT("YQRealm.DisplayColor"));
+    }
+    const auto ToUV = [&Output](const FScreenPassTexture& Texture)
+    {
+        using EBasis = FScreenTransform::ETextureBasis;
+        return SvPositionToViewportUV(Output.ViewRect) *
+            FScreenTransform::ChangeTextureBasisFromTo(Texture, EBasis::ViewportUV, EBasis::TextureUV);
+    };
+    auto* Parameters = GraphBuilder.AllocParameters<FGaussianSplattingDisplayBlendPS::FParameters>();
+    Parameters->SceneUV = ToUV(Scene);
+    Parameters->SplatUV = ToUV(*Splats);
+    // The splat raster uses the jittered projection so it can test the scene's
+    // depth. Undo the viewport shift when sampling it after the scene's TAA/TSR.
+    const FVector2D Jitter = View.ViewMatrices.GetTemporalAAJitter();
+    const FVector2f SplatViewportScale(
+        float(Splats->ViewRect.Width()) / Splats->Texture->Desc.Extent.X,
+        float(Splats->ViewRect.Height()) / Splats->Texture->Desc.Extent.Y);
+    Parameters->SplatUV.Bias += FVector2f(0.5f * Jitter.X, -0.5f * Jitter.Y) * SplatViewportScale;
+    Parameters->SceneSRGB = EnumHasAnyFlags(Scene.Texture->Desc.Flags, TexCreate_SRGB) ? 1 : 0;
+    Parameters->TargetSRGB = EnumHasAnyFlags(Output.Texture->Desc.Flags, TexCreate_SRGB) ? 1 : 0;
+    Parameters->SceneColor = Scene.Texture;
+    Parameters->SplatColor = Splats->Texture;
+    Parameters->ScreenSampler = TStaticSamplerState<SF_Bilinear, AM_Clamp, AM_Clamp, AM_Clamp>::GetRHI();
+    Parameters->RenderTargets[0] = Output.GetRenderTargetBinding();
+    FGlobalShaderMap* ShaderMap = GetGlobalShaderMap(View.GetFeatureLevel());
+    TShaderMapRef<FGaussianSplattingDisplayBlendPS> Shader(ShaderMap);
+    FPixelShaderUtils::AddFullscreenPass(
+        GraphBuilder, ShaderMap, RDG_EVENT_NAME("YQRealm.DisplayBlend"), Shader, Parameters, Output.ViewRect);
+    if (bNeedsCopy)
+    {
+        AddDrawTexturePass(GraphBuilder, View, Output, Inputs.OverrideOutput);
+        return Inputs.OverrideOutput;
+    }
+    return Output;
 }

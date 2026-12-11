@@ -363,3 +363,15 @@ IMPLEMENT_GLOBAL_SHADER(
     "MainPS",
     EShaderFrequency::SF_Pixel
 );
+
+bool FGaussianSplattingDisplayBlendPS::ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+{
+    return ShouldCompilePermutation_Common(Parameters);
+}
+
+IMPLEMENT_GLOBAL_SHADER(
+    FGaussianSplattingDisplayBlendPS,
+    "/Plugin/" UE_PLUGIN_NAME "/Private/GaussianSplattingDisplayBlend.usf",
+    "MainPS",
+    SF_Pixel
+);

@@ -16,6 +16,7 @@ class YQREALM_API UGaussianSplattingSettings final : public UDeveloperSettings
     GENERATED_BODY()
 
 public:
+    static bool GetPreserveSplatColors();
     static bool GetPreferMeshShader();
     static bool GetShowDebugQuadBorder();
     static int32 GetSortBatchSizeLog2();
@@ -31,6 +32,16 @@ private:
     // Syncs all UPROPERTY values to their corresponding TAutoConsoleVariables so
     // that render-thread readers always get a consistent snapshot.
     void SyncCVars() const;
+
+    UPROPERTY(
+        Category = "GaussianSplatting",
+        Config,
+        EditAnywhere,
+        meta = (DisplayName = "Preserve source colors in SDR",
+                ToolTip = "Show the model in its source color space after tonemapping. Disable to use the scene's exposure and grading.")
+    )
+    bool bPreserveSplatColors = true;
+
     UPROPERTY(
         Category = "GaussianSplatting",
         Config,
