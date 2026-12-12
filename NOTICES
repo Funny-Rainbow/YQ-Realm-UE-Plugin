@@ -8,11 +8,8 @@ and regulations for the published software, and we expect the users of the
 software and the contributors to it to be compliant with them as well.
 
 -------------------------------------------------------------------------------
-YQ Realm UE Plugin
+Third-party formats and components
 -------------------------------------------------------------------------------
-
-This plugin is based on YaGS by YANDEX LLC. YQ Realm changes cover branding,
-Unreal Engine 5.9 compatibility, rendering corrections, format import and feature removal.
 
 SPZ uses the format specification and dequantization reference from Niantic
 Spatial's spz (https://github.com/nianticlabs/spz/tree/467602e).
