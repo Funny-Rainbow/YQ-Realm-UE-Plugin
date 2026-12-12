@@ -1,8 +1,8 @@
 # YQ Realm · 凝境空间 UE 插件
 
-适配目标为 Unreal Engine 5.9、Windows 64 位、DirectX 12（Shader Model 6）。
+目前支持 Unreal Engine 5.9.0、Windows 64 位、DirectX 12（Shader Model 6）。macOS、Linux 和移动平台尚未适配。
 
-1. 将仓库放入项目的 `Plugins/YQ-Realm-UE-Plugin/`，使用 Visual Studio 2022 17.14 的 C++ 工具链、Windows SDK 10.0.26100 和 .NET Framework 4.8 SDK 编译。
+1. 使用预编译 ZIP：将包内的 `YQRealm` 文件夹解压到项目的 `Plugins/`，无需自行编译插件。使用源码：将仓库放入项目的 `Plugins/YQ-Realm-UE-Plugin/`，由项目构建流程编译。
 2. 启动项目，在 **Edit → Plugins** 中启用 **YQ Realm**，然后重启编辑器。
 3. 将已生成的 3DGS 文件拖入内容浏览器，再把 **3D Gaussian Splat** 资产拖到关卡。可以在关卡中调整位置、旋转、缩放、颜色和裁剪区域。
 
@@ -19,4 +19,4 @@ SDR 下默认启用 **Preserve source colors in SDR**，保留模型本身的亮
 
 渲染器会对亚像素高斯做抗锯齿：扩大采样范围时按面积降低不透明度，避免拉远相机后，小点变成过亮的斑点。
 
-基于 [YaGS](https://github.com/yandex/yags/tree/31838d17534e3a787febf0a09c6f466be210bb48)，源代码使用 [Apache 2.0](LICENSE)。上游作者和声明见 [AUTHORS](AUTHORS) 和 [NOTICES](NOTICES)。Apache 2.0 许可证不授予元企 Logo 的商标使用权。
+源代码使用 [Apache 2.0](LICENSE)。版权及第三方许可声明见 [NOTICES](NOTICES)。
